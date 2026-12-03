@@ -1,0 +1,1169 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>光翼守護者：深淵空戰</title>
+<style>
+body {
+background: radial-gradient(circle at center, #1b1442 0%, #060412 100%);
+color: #fff;
+display: flex;
+flex-direction: column;
+align-items: center;
+justify-content: center;
+min-height: 100vh;
+margin: 0;
+padding: 12px 8px 60px;
+box-sizing: border-box;
+font-family: 'Microsoft JhengHei', 'PingFang TC', sans-serif;
+overflow: hidden;
+user-select: none;
+}
+.game-frame {
+position: relative;
+border: 3px solid #00f5d4;
+border-radius: 12px;
+box-shadow: 0 0 35px rgba(0, 245, 212, 0.35), 0 0 70px rgba(155, 93, 229, 0.3);
+overflow: hidden;
+width: min(800px, 96vw, calc((100vh - 150px) * 800 / 560));
+aspect-ratio: 800 / 560;
+}
+canvas {
+display: block;
+background-color: #0b0724;
+width: 100%;
+height: 100%;
+cursor: crosshair;
+touch-action: none;
+}
+.hud-bar {
+display: flex;
+flex-wrap: wrap;
+gap: 10px;
+justify-content: space-between;
+align-items: center;
+width: min(800px, 96vw);
+margin-top: 12px;
+font-size: 15px;
+color: #e0fbfc;
+}
+.faction-btn {
+background: linear-gradient(90deg, #00bbf9, #9b5de5);
+border: none;
+color: #fff;
+padding: 8px 18px;
+font-size: 15px;
+font-weight: bold;
+border-radius: 20px;
+cursor: pointer;
+box-shadow: 0 0 12px rgba(0, 187, 249, 0.5);
+transition: transform 0.2s;
+font-family: inherit;
+}
+.faction-btn:hover { transform: scale(1.05);}
+@media print {.hud-bar { display: none;}}
+</style>
+</head>
+<body>
+
+<div class="game-frame">
+<canvas id="aionCanvas" width="800" height="560"></canvas>
+</div>
+
+<div class="hud-bar">
+<div>🪽 <b>操作</b>：移動滑鼠飛行（自動施法）｜ <b>點擊左鍵 / 空白鍵</b>：釋放「神聖大審判」全屏大招！</div>
+<div style="display:flex; gap:8px; flex-wrap:wrap;">
+<button class="faction-btn" style="background:linear-gradient(90deg,#ff8fa3,#f72585);" onclick="cycleDifficulty(this)">難度：🌸 簡單</button>
+<button class="faction-btn" id="factionBtn" onclick="toggleFaction()">✨ 目前陣營：光明 (聖潔白翼)</button>
+<button class="faction-btn owner-only" style="background:linear-gradient(90deg,#ffd166,#f77f00);" onclick="downloadGame(this)">💾 下載遊戲檔</button>
+<button class="faction-btn owner-only" style="background:linear-gradient(90deg,#06d6a0,#118ab2);" onclick="copyGame(this)">📋 複製程式碼</button>
+</div>
+</div>
+
+<script>
+// 下載／複製按鈕只在 Dia 預覽裡出現，上架到網站後玩家看不到
+if (location.protocol!== 'chrome-untrusted:') {
+document.querySelectorAll('.owner-only').forEach(b => b.style.display = 'none');
+}
+// 取得本遊戲的完整原始碼
+async function getGameSource() {
+try {
+const res = await fetch(location.href, { cache: 'no-store'});
+if (res.ok) return await res.text();
+} catch (e) {}
+return '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+}
+async function downloadGame(btn) {
+btn.blur();
+const src = await getGameSource();
+const url = URL.createObjectURL(new Blob([src], { type: 'text/html'}));
+const a = document.createElement('a');
+a.href = url; a.download = 'index.html';
+document.body.appendChild(a); a.click(); a.remove();
+setTimeout(() => URL.revokeObjectURL(url), 2000);
+btn.innerText = '✅ 已開始下載（沒反應請用複製）';
+}
+async function copyGame(btn) {
+btn.blur();
+const src = await getGameSource();
+try {
+await navigator.clipboard.writeText(src);
+} catch (e) {
+const ta = document.createElement('textarea');
+ta.value = src; document.body.appendChild(ta); ta.select();
+document.execCommand('copy'); ta.remove();
+}
+btn.innerText = '✅ 已複製！貼到記事本存成.html';
+}
+</script>
+
+<script>
+const canvas = document.getElementById('aionCanvas');
+const ctx = canvas.getContext('2d');
+
+// 史詩魔法音效合成器
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+function playMagicSound(type) {
+if (audioCtx.state === 'suspended') audioCtx.resume();
+const osc = audioCtx.createOscillator();
+const gain = audioCtx.createGain();
+osc.connect(gain);
+gain.connect(audioCtx.destination);
+const now = audioCtx.currentTime;
+
+if (type === 'shoot') {
+osc.type = 'triangle';
+osc.frequency.setValueAtTime(750, now);
+osc.frequency.exponentialRampToValueAtTime(300, now + 0.08);
+gain.gain.setValueAtTime(0.03, now);
+gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+osc.start(now); osc.stop(now + 0.08);
+} else if (type === 'ult') {
+// 華麗和弦大招音效
+[261.63, 329.63, 392.00, 523.25, 659.25].forEach((freq, idx) => {
+const o = audioCtx.createOscillator();
+const g = audioCtx.createGain();
+o.type = 'sawtooth'; o.connect(g); g.connect(audioCtx.destination);
+o.frequency.setValueAtTime(freq, now + idx * 0.04);
+g.gain.setValueAtTime(0.06, now + idx * 0.04);
+g.gain.exponentialRampToValueAtTime(0.001, now + 0.6);
+o.start(now + idx * 0.04); o.stop(now + 0.6);
+});
+} else if (type === 'powerup') {
+osc.type = 'sine';
+osc.frequency.setValueAtTime(587.33, now);
+osc.frequency.setValueAtTime(880, now + 0.1);
+gain.gain.setValueAtTime(0.15, now);
+gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+osc.start(now); osc.stop(now + 0.3);
+} else if (type === 'cheer') {
+// 歡呼琶音：Do Mi Sol 高Do
+[523.25, 659.25, 783.99, 1046.5].forEach((freq, idx) => {
+const o = audioCtx.createOscillator();
+const g = audioCtx.createGain();
+o.type = 'sine'; o.connect(g); g.connect(audioCtx.destination);
+g.gain.setValueAtTime(0.0001, now + idx * 0.07);
+g.gain.exponentialRampToValueAtTime(0.12, now + idx * 0.07 + 0.02);
+g.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.07 + 0.3);
+o.frequency.setValueAtTime(freq, now);
+o.start(now + idx * 0.07); o.stop(now + idx * 0.07 + 0.3);
+});
+} else if (type === 'star') {
+osc.type = 'sine';
+osc.frequency.setValueAtTime(1318.5, now);
+osc.frequency.exponentialRampToValueAtTime(1760, now + 0.08);
+gain.gain.setValueAtTime(0.08, now);
+gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+osc.start(now); osc.stop(now + 0.15);
+} else if (type === 'hurt') {
+osc.type = 'square';
+osc.frequency.setValueAtTime(220, now);
+osc.frequency.exponentialRampToValueAtTime(80, now + 0.25);
+gain.gain.setValueAtTime(0.08, now);
+gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+osc.start(now); osc.stop(now + 0.25);
+}
+}
+
+// 三大關卡 Boss 設定
+const STAGES = [
+{
+name: '深淵要塞守護神將', title: '第一關：深淵要塞', hp: 3000, speed: 1.5, pattern: 'fan',
+body: '#7209b7', rageBody: '#c9184a', wing: '#3a0ca3', rageWing: '#7a0c2e',
+glow: '#c77dff', rageGlow: '#ff4d6d', bullet: '#ff5d8f', bg: '#2b2170', island: 'rgba(160,120,255,0.35)'
+},
+{
+name: '冰霜龍王', title: '第二關：凍結冰原', hp: 4500, speed: 1.8, pattern: 'aimed',
+body: '#0077b6', rageBody: '#48cae4', wing: '#023e8a', rageWing: '#0096c7',
+glow: '#90e0ef', rageGlow: '#caf0f8', bullet: '#ff9e00', bg: '#1b4f8a', island: 'rgba(202,240,248,0.3)'
+},
+{
+name: '混沌魔神', title: '最終關：混沌神殿', hp: 6000, speed: 2.0, pattern: 'spiral',
+body: '#3c096c', rageBody: '#9d0208', wing: '#240046', rageWing: '#370617',
+glow: '#ffd166', rageGlow: '#ff7b00', bullet: '#ff4d6d', bg: '#4a1f4f', island: 'rgba(255,170,90,0.3)'
+}
+];
+
+// 遊戲狀態
+let frame = 0;
+let score = 0;
+let stageStartScore = 0;
+let stage = 0;
+let faction = 'ELYOS'; // ELYOS (天族-白金光翼) 或 ASMODIAN (魔族-暗紫炎翼)
+let gameState = 'START'; // START, PLAY, STAGE_CLEAR, GAMEOVER, VICTORY
+let shake = 0;
+let spiralAngle = 0;
+
+// 難度設定：hp 生命數、hurt 受傷後無敵幀數、bulletSpeed 彈速倍率、hitR 被擊中判定半徑、
+// bossHp Boss 血量倍率、heartDrop 愛心掉落率、fireMul 射擊間隔倍率（越大越慢）、mul 分數倍率
+const DIFFS = {
+EASY: { label: '🌸 簡單', hp: 10, hurt: 180, bulletSpeed: 0.6, hitR: 7, bossHp: 0.45, heartDrop: 0.04, fireMul: 1.7, mul: 1},
+NORMAL: { label: '⚔ 普通', hp: 5, hurt: 90, bulletSpeed: 1.0, hitR: 14, bossHp: 1.0, heartDrop: 0.012, fireMul: 1.0, mul: 1.5},
+HARD: { label: '🔥 困難', hp: 3, hurt: 60, bulletSpeed: 1.2, hitR: 14, bossHp: 1.3, heartDrop: 0.006, fireMul: 0.8, mul: 2}
+};
+
+// 成就感系統：連擊、擦彈、關卡評價、成就徽章、最高紀錄
+let combo = 0, bestCombo = 0, grazeCount = 0, stageHits = 0, stageFrames = 0, lastGrade = null, newRecord = false;
+let toasts = [];
+const ACHIEVEMENTS = {
+first_blood: { icon: '⚔', name: '初陣告捷', desc: '擊破第一隻 Boss'},
+no_hit: { icon: '🛡', name: '無瑕之翼', desc: '任一關無傷過關'},
+grade_s: { icon: '🌟', name: '完美審判', desc: '取得 S 評價'},
+combo100: { icon: '🔗', name: '百連斬', desc: '連擊達到 100'},
+combo300: { icon: '⛓', name: '千鈞連鎖', desc: '連擊達到 300'},
+graze50: { icon: '✨', name: '擦彈達人', desc: '單局擦彈 50 次'},
+wing_max: { icon: '🪽', name: '光翼覺醒', desc: '光翼進化到 Lv.3'},
+clear_easy: { icon: '🌸', name: '三界旅人', desc: '簡單難度通關'},
+clear_normal:{ icon: '🏅', name: '深淵勇者', desc: '普通難度通關'},
+clear_hard: { icon: '👑', name: '傳說守護星', desc: '困難難度通關'},
+perfect: { icon: '💎', name: '神之領域', desc: '全程無傷通關'}
+};
+const store = {
+get(k, d) { try { const v = localStorage.getItem('wingguard_' + k); return v === null? d: JSON.parse(v);} catch (e) { return d;}},
+set(k, v) { try { localStorage.setItem('wingguard_' + k, JSON.stringify(v));} catch (e) {}}
+};
+let unlocked = store.get('ach', {});
+let bestScores = store.get('best', {});
+let runHits = 0;
+
+function unlock(id) {
+if (unlocked[id]) return;
+unlocked[id] = true;
+store.set('ach', unlocked);
+const a = ACHIEVEMENTS[id];
+toasts.push({ text: `${a.icon} 解鎖成就：${a.name}`, sub: a.desc, life: 1});
+playMagicSound('powerup');
+}
+function comboMul() { return 1 + Math.min(combo, 200) / 100;} // 連擊最高 3 倍分數
+function gradeOf() {
+// 評價看被打中次數與擦彈數，難度越高門檻越寬
+const allow = difficulty === 'HARD'? 1: 0;
+if (stageHits <= allow) return 'S';
+if (stageHits <= allow + 2) return 'A';
+if (stageHits <= allow + 4) return 'B';
+return 'C';
+}
+const GRADE_BONUS = { S: 20000, A: 10000, B: 4000, C: 0};
+const GRADE_COLOR = { S: '#ffd166', A: '#00f5d4', B: '#a9def9', C: '#ffffff'};
+// 用星星表示評價，小孩長輩一看就懂；過關至少 1 顆星
+const GRADE_STARS = { S: 3, A: 2, B: 1, C: 1};
+
+// 給小孩與長輩的即時鼓勵
+const PRAISE = ['好棒！', '太厲害了！', '打得好！', '超強的！', '繼續加油！', '真了不起！'];
+let praises = [];
+let praised = {};
+let starCount = 0;
+let bestProgress = store.get('prog', {});
+let lastProgress = 0, progressImproved = false;
+function bigPraise(text, color = '#ffd166') {
+praises.push({ text, color, life: 1});
+playMagicSound('cheer');
+}
+
+// 晉級系統：經驗值會一直累積（存在瀏覽器），每過一關幾乎都能升一級
+const RANKS = [
+{ name: '見習小天使', exp: 0},
+{ name: '光翼新星', exp: 25},
+{ name: '守護騎士', exp: 60},
+{ name: '深淵勇者', exp: 110},
+{ name: '聖光將軍', exp: 180},
+{ name: '天空之王', exp: 270},
+{ name: '傳說守護星', exp: 380},
+{ name: '光翼之神', exp: 520}
+];
+let exp = store.get('exp', 0);
+function rankIndex() { let r = 0; RANKS.forEach((k, i) => { if (exp >= k.exp) r = i;}); return r;}
+function rankName() { return RANKS[rankIndex()].name;}
+function expToNext() { const n = RANKS[rankIndex() + 1]; return n? n.exp - exp: 0;}
+function addExp(n) {
+const before = rankIndex();
+exp += n;
+store.set('exp', exp);
+const after = rankIndex();
+if (after > before) {
+toasts.push({ text: `🎖 晉級！${RANKS[after].name}`, sub: `第 ${after + 1} 級，太了不起了！`, life: 1});
+if (gameState === 'PLAY') bigPraise(`🎖 晉級！${RANKS[after].name}`, '#ffffff');
+else playMagicSound('cheer');
+}
+}
+const DIFF_ORDER = ['EASY', 'NORMAL', 'HARD'];
+let difficulty = 'EASY';
+let retryBonus = 0; // 守護天使：同一關每重來一次多 1 顆❤（最多 +3）
+function D() { return DIFFS[difficulty];}
+function maxHp() { return D().hp + retryBonus;}
+function rate(n) { return Math.round(n * D().fireMul);}
+
+function cycleDifficulty(btn) {
+btn.blur();
+difficulty = DIFF_ORDER[(DIFF_ORDER.indexOf(difficulty) + 1) % DIFF_ORDER.length];
+btn.innerText = `難度：${D().label}`;
+if (gameState === 'START') player.hp = maxHp();
+else player.hp = Math.min(player.hp, maxHp());
+addFloatingText(400, 300, `難度切換為 ${D().label}`, '#e0fbfc');
+}
+
+// 玩家角色 (守護星/魔道星)
+const player = {
+x: 400, y: 460,
+targetX: 400, targetY: 460,
+hp: 8, // 生命值
+dp: 100, // 神聖力 (DP 滿100可放大招)
+wingLevel: 1, // 光翼進化等級 (1~3)
+shieldTimer: 0, // 大招無敵聖光盾
+hurtTimer: 0 // 受傷後短暫無敵
+};
+
+// MMO 戰友 NPC (自動在兩側協助攻擊的公會夥伴)
+const allies = [
+{ name: '盾衛騎士', x: 120, y: 480, offset: 0, color: '#00bbf9'},
+{ name: '治療精靈', x: 680, y: 480, offset: 2, color: '#00f5d4'}
+];
+
+const boss = { x: 400, y: 120, maxHp: 3000, hp: 3000, vx: 1.5, phase: 1, hitFlash: 0};
+
+// 彈幕、特效與掉落道具
+let playerBullets = [];
+let bossBullets = [];
+let particles = [];
+let floatingTexts = [];
+let orbs = []; // 掉落道具：wing (光翼能量球) / heart (生命之心)
+
+// 背景星空與浮島
+const stars = Array.from({ length: 70}, () => ({
+x: Math.random() * 800, y: Math.random() * 560,
+size: Math.random() * 2 + 0.5, speed: Math.random() * 0.8 + 0.2
+}));
+const islands = Array.from({ length: 4}, (_, i) => ({
+x: Math.random() * 800, y: i * 150, w: 60 + Math.random() * 80, speed: 0.35 + Math.random() * 0.3
+}));
+
+function cfg() { return STAGES[stage];}
+function factionColor() { return faction === 'ELYOS'? '#00f5d4': '#f72585';}
+
+function setupStage() {
+const c = cfg();
+boss.maxHp = Math.round(c.hp * D().bossHp); boss.hp = boss.maxHp;
+boss.x = 400; boss.vx = c.speed; boss.phase = 1;
+playerBullets = []; bossBullets = []; orbs = [];
+player.dp = 100; player.shieldTimer = 0; player.hurtTimer = 60;
+stageStartScore = score;
+stageHits = 0; stageFrames = 0; combo = 0;
+praised = {};
+}
+
+function toggleFaction() {
+const btn = document.getElementById('factionBtn');
+if (faction === 'ELYOS') {
+faction = 'ASMODIAN';
+btn.innerText = '🔥 目前陣營：暗影 (暗紫炎翼)';
+btn.style.background = 'linear-gradient(90deg, #f72585, #7209b7)';
+} else {
+faction = 'ELYOS';
+btn.innerText = '✨ 目前陣營：光明 (聖潔白翼)';
+btn.style.background = 'linear-gradient(90deg, #00bbf9, #9b5de5)';
+}
+btn.blur();
+spawnBurst(player.x, player.y, factionColor(), 25);
+}
+
+function triggerUltimate() {
+if (gameState === 'START') {
+resetGame(); playMagicSound('powerup'); return;
+}
+if (gameState === 'STAGE_CLEAR') {
+stage++; setupStage(); gameState = 'PLAY'; playMagicSound('powerup'); return;
+}
+if (gameState === 'GAMEOVER') {
+// 從本關重新挑戰，守護天使多送 1 顆❤，生命回滿
+retryBonus = Math.min(3, retryBonus + 1);
+score = stageStartScore; player.hp = maxHp();
+setupStage(); gameState = 'PLAY';
+bigPraise(`👼 守護天使加持！多 ${retryBonus} 顆❤`, '#ff8fa3');
+return;
+}
+if (gameState === 'VICTORY') { resetGame(); return;}
+if (player.dp >= 100) {
+player.dp = 0;
+player.shieldTimer = 180; // 獲得3秒無敵聖光盾
+shake = 18;
+playMagicSound('ult');
+
+// 全屏華麗魔法陣爆發
+const color = faction === 'ELYOS'? '#ffd166': '#f72585';
+for (let i = 0; i < 60; i++) {
+spawnBurst(boss.x + (Math.random() - 0.5) * 140, boss.y + (Math.random() - 0.5) * 80, color, 2);
+}
+bossBullets.forEach(b => spawnBurst(b.x, b.y, color, 2));
+bossBullets = []; // 清除所有敵方彈幕！
+damageBoss(450, '💥 神聖審判 -450!');
+} else {
+addFloatingText(player.x, player.y - 30, `神聖力不足 ${player.dp}%`, '#a9def9');
+}
+}
+
+function resetGame() {
+stage = 0; score = 0; retryBonus = 0; starCount = 0;
+player.hp = maxHp(); player.wingLevel = 1;
+grazeCount = 0; bestCombo = 0; runHits = 0; newRecord = false;
+setupStage();
+gameState = 'PLAY';
+}
+
+// 滑鼠與觸控移動
+function setTarget(clientX, clientY) {
+const rect = canvas.getBoundingClientRect();
+player.targetX = Math.min(780, Math.max(20, (clientX - rect.left) * (canvas.width / rect.width)));
+player.targetY = Math.min(540, Math.max(240, (clientY - rect.top) * (canvas.height / rect.height)));
+}
+canvas.addEventListener('mousemove', e => setTarget(e.clientX, e.clientY));
+canvas.addEventListener('touchmove', e => {
+e.preventDefault();
+setTarget(e.touches[0].clientX, e.touches[0].clientY);
+}, { passive: false});
+canvas.addEventListener('touchstart', e => {
+setTarget(e.touches[0].clientX, e.touches[0].clientY);
+}, { passive: true});
+
+canvas.addEventListener('click', triggerUltimate);
+window.addEventListener('keydown', e => {
+if (e.code === 'Space') { e.preventDefault(); triggerUltimate();}
+});
+
+function spawnBurst(x, y, color, count = 10) {
+for (let i = 0; i < count; i++) {
+const a = Math.random() * Math.PI * 2;
+const s = 1 + Math.random() * 3.5;
+particles.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 1.0, color, size: 2 + Math.random() * 3});
+}
+}
+
+function addFloatingText(x, y, text, color) {
+floatingTexts.push({ x, y, text, color, life: 1.0});
+}
+
+function damageBoss(dmg, customText = null) {
+if (gameState!== 'PLAY') return;
+boss.hp = Math.max(0, boss.hp - dmg);
+boss.hitFlash = 4;
+score += Math.round(dmg * 10 * D().mul * comboMul());
+combo++;
+if (combo > bestCombo) bestCombo = combo;
+if (combo % 50 === 0) {
+addFloatingText(player.x, player.y - 50, `🔗 ${combo} 連擊！分數 x${comboMul().toFixed(1)}`, '#ffd166');
+}
+if (combo >= 100) unlock('combo100');
+if (combo >= 300) unlock('combo300');
+if (customText) {
+addFloatingText(boss.x + (Math.random() - 0.5) * 60, boss.y + 30, customText, '#ffd166');
+} else if (Math.random() < 0.25) {
+addFloatingText(boss.x + (Math.random() - 0.5) * 80, boss.y + 20, `-${dmg}`, '#ffffff');
+}
+
+// 隨機掉落「深淵能量球」升級光翼，或「生命之心」回血，或可收集的「幸運星」
+if (Math.random() < 0.04) {
+orbs.push({ x: boss.x + (Math.random() - 0.5) * 100, y: boss.y + 40, vy: 1.8, type: 'wing'});
+} else if (Math.random() < D().heartDrop) {
+orbs.push({ x: boss.x + (Math.random() - 0.5) * 100, y: boss.y + 40, vy: 1.6, type: 'heart'});
+} else if (Math.random() < 0.07) {
+orbs.push({ x: boss.x + (Math.random() - 0.5) * 160, y: boss.y + 40, vy: 1.4 + Math.random() * 0.6, vx: (Math.random() - 0.5) * 1.2, type: 'star'});
+}
+
+// Boss 血量每少一段就大聲稱讚
+[0.75, 0.5, 0.25].forEach(m => {
+if (!praised[m] && boss.hp / boss.maxHp < m && boss.hp > 0) {
+praised[m] = true;
+addExp(3);
+bigPraise(`${PRAISE[Math.floor(Math.random() * PRAISE.length)]} Boss 只剩 ${Math.round(m * 100)}%`);
+}
+});
+
+// 血量低於一半進入第二階段
+if (boss.phase === 1 && boss.hp < boss.maxHp / 2) {
+boss.phase = 2;
+boss.vx *= 1.3;
+shake = 10;
+addFloatingText(400, 220, `⚠ ${cfg().name}狂暴化！`, '#ff4d6d');
+}
+
+if (boss.hp <= 0) {
+bossBullets = [];
+playMagicSound('ult');
+// 關卡評價
+lastGrade = gradeOf();
+score += Math.round((5000 * (stage + 1) + GRADE_BONUS[lastGrade]) * D().mul);
+unlock('first_blood');
+if (stageHits === 0) unlock('no_hit');
+if (lastGrade === 'S') unlock('grade_s');
+if (stage < STAGES.length - 1) {
+gameState = 'STAGE_CLEAR';
+addExp(15 + GRADE_STARS[lastGrade] * 5);
+retryBonus = 0;
+player.hp = Math.min(maxHp(), player.hp + 2); // 過關回復 2 點生命
+} else {
+gameState = 'VICTORY';
+addExp(30 + GRADE_STARS[lastGrade] * 5);
+score += Math.round(player.hp * 3000 * D().mul); // 剩餘生命加分
+unlock({ EASY: 'clear_easy', NORMAL: 'clear_normal', HARD: 'clear_hard'}[difficulty]);
+if (runHits === 0) unlock('perfect');
+if (score > (bestScores[difficulty] || 0)) {
+newRecord = true;
+bestScores[difficulty] = score;
+store.set('best', bestScores);
+}
+}
+for (let i = 0; i < 8; i++) {
+setTimeout(() => spawnBurst(200 + Math.random() * 400, 100 + Math.random() * 200, '#ffd166', 25), i * 200);
+}
+}
+}
+
+function hurtPlayer(b) {
+if (player.shieldTimer > 0 || player.hurtTimer > 0) {
+spawnBurst(b.x, b.y, '#ffd166', 5);
+return;
+}
+player.hp--;
+stageHits++; runHits++;
+if (combo >= 20) addFloatingText(player.x, player.y - 45, `連擊中斷 (${combo})`, '#a9def9');
+combo = 0;
+player.hurtTimer = D().hurt; // 受傷後短暫無敵
+shake = 10;
+playMagicSound('hurt');
+spawnBurst(player.x, player.y, '#ff4d6d', 18);
+addFloatingText(player.x, player.y - 25, '-1 ❤', '#ff8fa3');
+if (player.hp <= 0) {
+gameState = 'GAMEOVER';
+bossBullets = [];
+spawnBurst(player.x, player.y, factionColor(), 40);
+// 記錄這關打到多少進度，讓玩家看到自己有進步
+const key = `${difficulty}_${stage}`;
+lastProgress = Math.round((1 - boss.hp / boss.maxHp) * 100);
+progressImproved = lastProgress > (bestProgress[key] || 0);
+if (progressImproved) { bestProgress[key] = lastProgress; store.set('prog', bestProgress);}
+}
+}
+
+function bossFire() {
+const c = cfg();
+const rage = boss.phase === 2;
+const push = (angle, speed, r = 6) => bossBullets.push({
+x: boss.x, y: boss.y + 30,
+vx: Math.cos(angle) * speed * D().bulletSpeed, vy: Math.sin(angle) * speed * D().bulletSpeed, r
+});
+
+if (c.pattern === 'fan') {
+// 扇形光球
+const fireRate = rate(rage? 50: 65);
+if (frame % fireRate === 0) {
+const count = rage? 9: 7;
+const spin = rage? Math.sin(frame / 40) * 0.3: 0;
+for (let i = 0; i < count; i++) push((Math.PI / (count + 1)) * (i + 1) + spin, 2.1);
+}
+} else if (c.pattern === 'aimed') {
+// 冰錐瞄準射擊 + 冰霜環
+if (frame % rate(45) === 0) {
+const aim = Math.atan2(player.y - (boss.y + 30), player.x - boss.x);
+const ways = rage? 5: 3;
+for (let i = 0; i < ways; i++) push(aim + (i - (ways - 1) / 2) * 0.22, 2.6, 5);
+}
+if (rage && frame % rate(90) === 0) {
+for (let i = 0; i < 12; i++) push((Math.PI * 2 / 12) * i + frame * 0.01, 1.7, 7);
+}
+} else if (c.pattern === 'spiral') {
+// 混沌雙螺旋 + 爆裂光環
+if (frame % rate(8) === 0) {
+spiralAngle += 0.32;
+push(spiralAngle, 1.9, 5);
+push(spiralAngle + Math.PI, 1.9, 5);
+}
+if (rage && frame % rate(80) === 0) {
+for (let i = 0; i < 16; i++) push((Math.PI * 2 / 16) * i, 1.6, 7);
+}
+}
+}
+
+function update() {
+frame++;
+if (shake > 0) shake--;
+if (boss.hitFlash > 0) boss.hitFlash--;
+
+// 星空與浮島流動
+stars.forEach(s => {
+s.y += s.speed;
+if (s.y > 560) { s.y = 0; s.x = Math.random() * 800;}
+});
+islands.forEach(i => {
+i.y += i.speed;
+if (i.y > 620) { i.y = -60; i.x = Math.random() * 800; i.w = 60 + Math.random() * 80;}
+});
+
+// 玩家平滑飛行
+player.x += (player.targetX - player.x) * 0.15;
+player.y += (player.targetY - player.y) * 0.15;
+if (player.shieldTimer > 0) player.shieldTimer--;
+if (player.hurtTimer > 0) player.hurtTimer--;
+
+// 自動回復神聖力 (DP)
+if (frame % 6 === 0 && player.dp < 100) player.dp++;
+
+if (gameState === 'PLAY') {
+// 自動發射光翼魔法彈 (隨光翼等級增加彈道)
+if (frame % 10 === 0) {
+playMagicSound('shoot');
+const mainColor = factionColor();
+playerBullets.push({ x: player.x, y: player.y - 20, vx: 0, vy: -8, dmg: 15, color: mainColor});
+
+if (player.wingLevel >= 2) {
+playerBullets.push({ x: player.x - 16, y: player.y - 10, vx: -0.6, vy: -7.5, dmg: 12, color: '#ffd166'});
+playerBullets.push({ x: player.x + 16, y: player.y - 10, vx: 0.6, vy: -7.5, dmg: 12, color: '#ffd166'});
+}
+if (player.wingLevel >= 3) {
+playerBullets.push({ x: player.x - 30, y: player.y, vx: -1.2, vy: -7, dmg: 12, color: '#9b5de5'});
+playerBullets.push({ x: player.x + 30, y: player.y, vx: 1.2, vy: -7, dmg: 12, color: '#9b5de5'});
+}
+}
+
+// 公會 NPC 戰友自動支援射擊
+if (frame % 35 === 0) {
+allies.forEach(a => {
+const angle = Math.atan2(boss.y - a.y, boss.x - a.x);
+playerBullets.push({
+x: a.x, y: a.y - 15,
+vx: Math.cos(angle) * 6, vy: Math.sin(angle) * 6,
+dmg: 10, color: a.color
+});
+});
+}
+
+// Boss 左右巡航與彈幕
+boss.x += boss.vx;
+if (boss.x > 650 || boss.x < 150) boss.vx *= -1;
+bossFire();
+stageFrames++;
+}
+
+// 更新玩家子彈
+playerBullets.forEach(b => {
+b.x += b.vx; b.y += b.vy;
+if (Math.hypot(b.x - boss.x, b.y - boss.y) < 72 && gameState === 'PLAY') {
+b.hit = true;
+damageBoss(b.dmg);
+spawnBurst(b.x, b.y, b.color, 4);
+}
+});
+playerBullets = playerBullets.filter(b =>!b.hit && b.y > -20 && b.x > -20 && b.x < 820);
+
+// 更新 Boss 彈幕
+bossBullets.forEach(b => {
+b.x += b.vx; b.y += b.vy;
+if (gameState!== 'PLAY') return;
+const dist = Math.hypot(b.x - player.x, b.y - player.y);
+if (dist < D().hitR) {
+b.hit = true;
+hurtPlayer(b);
+} else if (!b.grazed && dist < D().hitR + 22 && player.hurtTimer <= 0) {
+// 擦彈：子彈貼身擦過，冒險就有獎勵
+b.grazed = true;
+grazeCount++;
+score += Math.round(150 * D().mul * comboMul());
+player.dp = Math.min(100, player.dp + 2);
+spawnBurst((b.x + player.x) / 2, (b.y + player.y) / 2, '#ffffff', 3);
+if (grazeCount % 10 === 0) addFloatingText(player.x + 40, player.y - 20, `✨ 擦彈 ×${grazeCount}`, '#ffffff');
+if (grazeCount >= 50) unlock('graze50');
+}
+});
+bossBullets = bossBullets.filter(b =>!b.hit && b.y < 580 && b.y > -20 && b.x > -20 && b.x < 820);
+
+// 掉落道具
+orbs.forEach(o => {
+o.y += o.vy;
+if (o.vx) { o.x += o.vx; if (o.x < 20 || o.x > 780) o.vx *= -1;}
+if (gameState === 'PLAY' && Math.hypot(o.x - player.x, o.y - player.y) < (o.type === 'star'? 46: 38)) {
+o.got = true;
+if (o.type === 'star') {
+starCount++;
+addExp(1);
+score += Math.round(300 * D().mul);
+playMagicSound('star');
+spawnBurst(o.x, o.y, '#fff3b0', 8);
+addFloatingText(o.x, o.y - 10, '⭐ +1', '#fff3b0');
+if (starCount % 10 === 0) bigPraise(`⭐ 收集了 ${starCount} 顆星星！`, '#fff3b0');
+return;
+}
+playMagicSound('powerup');
+if (o.type === 'heart') {
+if (player.hp < maxHp()) {
+player.hp++;
+addFloatingText(player.x, player.y - 35, '❤ 生命 +1', '#ff8fa3');
+} else {
+score += 2000;
+addFloatingText(player.x, player.y - 35, '生命已滿 +2000 分', '#ff8fa3');
+}
+spawnBurst(o.x, o.y, '#ff8fa3', 15);
+} else {
+if (player.wingLevel < 3) {
+player.wingLevel++;
+addFloatingText(player.x, player.y - 35, `🪽 光翼進化 Lv.${player.wingLevel}!`, '#ffd166');
+bigPraise(`🪽 光翼變強了！Lv.${player.wingLevel}`, '#00f5d4');
+if (player.wingLevel >= 3) unlock('wing_max');
+} else {
+player.dp = Math.min(100, player.dp + 30);
+addFloatingText(player.x, player.y - 35, '神聖力 +30', '#a9def9');
+}
+spawnBurst(o.x, o.y, '#ffd166', 15);
+}
+}
+});
+orbs = orbs.filter(o =>!o.got && o.y < 580);
+
+particles.forEach(p => { p.x += p.vx; p.y += p.vy; p.vx *= 0.96; p.vy *= 0.96; p.life -= 0.025;});
+particles = particles.filter(p => p.life > 0);
+floatingTexts.forEach(t => { t.y -= 0.8; t.life -= 0.015;});
+floatingTexts = floatingTexts.filter(t => t.life > 0);
+toasts.forEach(t => { t.life -= 0.004;});
+toasts = toasts.filter(t => t.life > 0);
+praises.forEach(p => { p.life -= 0.012;});
+praises = praises.filter(p => p.life > 0).slice(-2);
+}
+
+function drawWing(x, y, dir, color, level) {
+const flap = Math.sin(frame * 0.2) * 6;
+ctx.save();
+ctx.shadowColor = color; ctx.shadowBlur = 18;
+for (let i = 0; i < level + 1; i++) {
+ctx.globalAlpha = 0.85 - i * 0.18;
+ctx.fillStyle = i === 0? '#ffffff': color;
+ctx.beginPath();
+ctx.moveTo(x, y);
+ctx.quadraticCurveTo(x + dir * (30 + i * 12), y - 30 - flap - i * 6, x + dir * (48 + i * 14), y - 12 - flap);
+ctx.quadraticCurveTo(x + dir * (30 + i * 10), y + 2, x + dir * (38 + i * 12), y + 14 - flap / 2);
+ctx.quadraticCurveTo(x + dir * 16, y + 8, x, y + 4);
+ctx.fill();
+}
+ctx.restore();
+}
+
+function drawPlayer() {
+if (gameState === 'GAMEOVER') return;
+// 受傷無敵時閃爍
+if (player.hurtTimer > 0 && Math.floor(frame / 4) % 2 === 0) return;
+const color = factionColor();
+// 角色放大 1.5 倍，看得更清楚
+ctx.save();
+ctx.translate(player.x, player.y); ctx.scale(1.5, 1.5); ctx.translate(-player.x, -player.y);
+drawWing(player.x, player.y, -1, color, player.wingLevel);
+drawWing(player.x, player.y, 1, color, player.wingLevel);
+ctx.save();
+ctx.shadowColor = color; ctx.shadowBlur = 12;
+ctx.fillStyle = faction === 'ELYOS'? '#fefae0': '#3c096c';
+ctx.beginPath(); ctx.moveTo(player.x, player.y - 18); ctx.lineTo(player.x + 8, player.y + 12); ctx.lineTo(player.x - 8, player.y + 12); ctx.closePath(); ctx.fill();
+ctx.fillStyle = '#ffd6a5';
+ctx.beginPath(); ctx.arc(player.x, player.y - 20, 6, 0, Math.PI * 2); ctx.fill();
+ctx.restore();
+ctx.restore();
+// 中心白點＝真正的被擊中判定範圍，只要白點沒碰到子彈就安全
+ctx.save();
+ctx.fillStyle = '#ffffff'; ctx.strokeStyle = '#ff006e'; ctx.lineWidth = 2.5;
+ctx.beginPath(); ctx.arc(player.x, player.y, Math.max(5, D().hitR * 0.6), 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+ctx.restore();
+if (player.shieldTimer > 0) {
+ctx.save();
+ctx.strokeStyle = '#ffd166'; ctx.lineWidth = 3; ctx.globalAlpha = 0.5 + Math.sin(frame * 0.3) * 0.3;
+ctx.shadowColor = '#ffd166'; ctx.shadowBlur = 20;
+ctx.beginPath(); ctx.arc(player.x, player.y - 4, 60, 0, Math.PI * 2); ctx.stroke();
+ctx.restore();
+}
+}
+
+function drawAllies() {
+allies.forEach(a => {
+const bob = Math.sin(frame * 0.06 + a.offset) * 6;
+ctx.save();
+ctx.shadowColor = a.color; ctx.shadowBlur = 14;
+ctx.fillStyle = a.color;
+ctx.beginPath(); ctx.moveTo(a.x, a.y - 14 + bob); ctx.lineTo(a.x + 9, a.y + 10 + bob); ctx.lineTo(a.x - 9, a.y + 10 + bob); ctx.closePath(); ctx.fill();
+ctx.globalAlpha = 0.5;
+ctx.beginPath(); ctx.ellipse(a.x - 16, a.y + bob, 14, 6, -0.5, 0, Math.PI * 2); ctx.ellipse(a.x + 16, a.y + bob, 14, 6, 0.5, 0, Math.PI * 2); ctx.fill();
+ctx.restore();
+ctx.fillStyle = '#e0fbfc'; ctx.font = '12px "Microsoft JhengHei", sans-serif'; ctx.textAlign = 'center';
+ctx.fillText(a.name, a.x, a.y + 30 + bob);
+});
+}
+
+function drawBossBody(c, rage) {
+const bodyColor = boss.hitFlash > 0? '#ffffff': (rage? c.rageBody: c.body);
+ctx.fillStyle = rage? c.rageWing: c.wing;
+
+if (c.pattern === 'fan') {
+// 守護神將：龍翼 + 盾形本體
+[-1, 1].forEach(d => {
+ctx.beginPath(); ctx.moveTo(d * 20, -10);
+ctx.lineTo(d * 95, -45 + Math.sin(frame * 0.08) * 8); ctx.lineTo(d * 80, 0); ctx.lineTo(d * 100, 20); ctx.lineTo(d * 30, 20); ctx.closePath(); ctx.fill();
+});
+ctx.fillStyle = bodyColor;
+ctx.beginPath(); ctx.moveTo(0, -45); ctx.lineTo(32, -5); ctx.lineTo(20, 40); ctx.lineTo(-20, 40); ctx.lineTo(-32, -5); ctx.closePath(); ctx.fill();
+ctx.fillStyle = '#ffd166';
+ctx.beginPath(); ctx.arc(-10, -8, 4, 0, Math.PI * 2); ctx.arc(10, -8, 4, 0, Math.PI * 2); ctx.fill();
+} else if (c.pattern === 'aimed') {
+// 冰霜龍王：寬大冰翼 + 龍角 + 冰晶尾
+[-1, 1].forEach(d => {
+const f = Math.sin(frame * 0.06) * 10;
+ctx.beginPath(); ctx.moveTo(d * 18, -5);
+ctx.lineTo(d * 70, -55 + f); ctx.lineTo(d * 110, -30 + f); ctx.lineTo(d * 90, -5); ctx.lineTo(d * 115, 15 + f / 2); ctx.lineTo(d * 25, 25);
+ctx.closePath(); ctx.fill();
+});
+ctx.fillStyle = bodyColor;
+ctx.beginPath(); ctx.moveTo(0, -40); ctx.lineTo(26, -10); ctx.lineTo(14, 30); ctx.lineTo(0, 55); ctx.lineTo(-14, 30); ctx.lineTo(-26, -10); ctx.closePath(); ctx.fill();
+ctx.fillStyle = '#caf0f8';
+[-1, 1].forEach(d => {
+ctx.beginPath(); ctx.moveTo(d * 10, -32); ctx.lineTo(d * 26, -62); ctx.lineTo(d * 18, -28); ctx.closePath(); ctx.fill();
+});
+ctx.fillStyle = '#ffffff';
+ctx.beginPath(); ctx.ellipse(-9, -12, 5, 2.5, 0.3, 0, Math.PI * 2); ctx.ellipse(9, -12, 5, 2.5, -0.3, 0, Math.PI * 2); ctx.fill();
+} else {
+// 混沌魔神：旋轉尖刺 + 巨大魔眼
+ctx.save();
+ctx.rotate(-frame * 0.02);
+for (let i = 0; i < 10; i++) {
+ctx.rotate(Math.PI * 2 / 10);
+ctx.beginPath(); ctx.moveTo(-8, -38); ctx.lineTo(0, -78 - (rage? Math.sin(frame * 0.2 + i) * 8: 0)); ctx.lineTo(8, -38); ctx.closePath(); ctx.fill();
+}
+ctx.restore();
+ctx.fillStyle = bodyColor;
+ctx.beginPath(); ctx.arc(0, 0, 42, 0, Math.PI * 2); ctx.fill();
+ctx.fillStyle = '#fff3b0';
+ctx.beginPath(); ctx.ellipse(0, 0, 24, 14, 0, 0, Math.PI * 2); ctx.fill();
+// 眼珠追蹤玩家
+const look = Math.atan2(player.y - boss.y, player.x - boss.x);
+ctx.fillStyle = rage? '#9d0208': '#240046';
+ctx.beginPath(); ctx.arc(Math.cos(look) * 9, Math.sin(look) * 5, 8, 0, Math.PI * 2); ctx.fill();
+}
+}
+
+function drawBoss() {
+if (gameState!== 'PLAY' && gameState!== 'GAMEOVER') return;
+const c = cfg();
+const rage = boss.phase === 2;
+ctx.save();
+ctx.translate(boss.x, boss.y);
+// 背後魔法陣
+ctx.rotate(frame * 0.01);
+ctx.strokeStyle = rage? c.rageGlow: c.glow;
+ctx.globalAlpha = 0.6;
+ctx.lineWidth = 2;
+ctx.beginPath(); ctx.arc(0, 0, 70, 0, Math.PI * 2); ctx.stroke();
+for (let i = 0; i < 6; i++) {
+const a = (Math.PI * 2 / 6) * i;
+ctx.beginPath(); ctx.moveTo(Math.cos(a) * 70, Math.sin(a) * 70); ctx.lineTo(Math.cos(a + Math.PI * 2 / 3) * 70, Math.sin(a + Math.PI * 2 / 3) * 70); ctx.stroke();
+}
+ctx.restore();
+
+ctx.save();
+ctx.translate(boss.x, boss.y);
+ctx.scale(1.35, 1.35);
+ctx.shadowColor = rage? c.rageGlow: c.glow; ctx.shadowBlur = 30;
+drawBossBody(c, rage);
+ctx.restore();
+
+// 血條
+const w = 360, x = 220, y = 18;
+ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fillRect(x, y, w, 14);
+const g = ctx.createLinearGradient(x, 0, x + w, 0);
+g.addColorStop(0, '#f72585'); g.addColorStop(1, '#ffd166');
+ctx.fillStyle = g; ctx.fillRect(x, y, w * (boss.hp / boss.maxHp), 14);
+ctx.strokeStyle = '#fff'; ctx.lineWidth = 1; ctx.strokeRect(x, y, w, 14);
+ctx.fillStyle = '#fff'; ctx.font = 'bold 13px "Microsoft JhengHei", sans-serif'; ctx.textAlign = 'center';
+ctx.fillText(`${c.name} ${rage? '': ''} ${boss.hp} / ${boss.maxHp}`, 400, y + 30);
+}
+
+function drawHeart(x, y, size, filled) {
+ctx.save();
+ctx.translate(x, y);
+ctx.scale(size / 16, size / 16);
+ctx.beginPath();
+ctx.moveTo(0, 5);
+ctx.bezierCurveTo(-8, -2, -8, -9, -4, -9);
+ctx.bezierCurveTo(-1.5, -9, 0, -7, 0, -5);
+ctx.bezierCurveTo(0, -7, 1.5, -9, 4, -9);
+ctx.bezierCurveTo(8, -9, 8, -2, 0, 5);
+ctx.closePath();
+if (filled) {
+ctx.shadowColor = '#ff4d6d'; ctx.shadowBlur = 8;
+ctx.fillStyle = '#ff4d6d'; ctx.fill();
+} else {
+ctx.strokeStyle = 'rgba(255,143,163,0.6)'; ctx.lineWidth = 1.5; ctx.stroke();
+}
+ctx.restore();
+}
+
+function drawHUD() {
+ctx.textAlign = 'left';
+ctx.fillStyle = '#ffffff'; ctx.font = 'bold 19px "Microsoft JhengHei", sans-serif';
+ctx.fillText(`分數 ${score.toLocaleString()}`, 16, 30);
+ctx.fillText(`第 ${stage + 1} / ${STAGES.length} 關｜光翼 Lv.${player.wingLevel}｜${D().label}`, 16, 56);
+// 生命值
+for (let i = 0; i < maxHp(); i++) drawHeart(28 + i * 28, 84, 24, i < player.hp);
+// DP 條
+const x = 16, y = 530, w = 180;
+ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fillRect(x, y, w, 12);
+ctx.fillStyle = player.dp >= 100? '#ffd166': '#00bbf9';
+ctx.fillRect(x, y, w * player.dp / 100, 12);
+ctx.strokeStyle = '#fff'; ctx.strokeRect(x, y, w, 12);
+ctx.fillStyle = '#fff'; ctx.font = '13px "Microsoft JhengHei", sans-serif'; ctx.textAlign = 'left';
+ctx.fillText(player.dp >= 100? '神聖力 MAX，按空白鍵放大招！': `神聖力 ${player.dp}%`, x, y - 6);
+
+// 連擊與擦彈（右下）
+ctx.textAlign = 'right';
+if (combo >= 5) {
+const pulse = 1 + Math.min(combo, 200) / 400;
+ctx.save();
+ctx.shadowColor = '#ffd166'; ctx.shadowBlur = 12;
+ctx.fillStyle = combo >= 100? '#ffd166': '#e0fbfc';
+ctx.font = `bold ${Math.round(26 * pulse)}px "Microsoft JhengHei", sans-serif`;
+ctx.fillText(`${combo} COMBO`, 784, 505);
+ctx.restore();
+ctx.fillStyle = '#ffd166'; ctx.font = 'bold 14px "Microsoft JhengHei", sans-serif';
+ctx.fillText(`分數 x${(comboMul() * D().mul).toFixed(1)}`, 784, 525);
+}
+ctx.fillStyle = '#e0fbfc'; ctx.font = '13px "Microsoft JhengHei", sans-serif';
+ctx.fillText(`✨ 擦彈 ${grazeCount}｜本關被擊中 ${stageHits}`, 784, 545);
+ctx.fillStyle = '#fff3b0'; ctx.font = 'bold 19px "Microsoft JhengHei", sans-serif'; ctx.textAlign = 'left';
+ctx.fillText(`⭐ ${starCount}　🎖 ${rankName()}${expToNext()? `（再 ${expToNext()} 經驗晉級）`: '（最高級）'}`, 16, 124);
+}
+
+function drawStar(x, y, r, fill) {
+ctx.beginPath();
+for (let i = 0; i < 10; i++) {
+const rr = i % 2 === 0? r: r * 0.45;
+const a = -Math.PI / 2 + i * Math.PI / 5;
+ctx.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr);
+}
+ctx.closePath();
+if (fill) ctx.fill(); else ctx.stroke();
+}
+
+function drawPraises() {
+praises.forEach((p, i) => {
+const pop = p.life > 0.85? 1 + (p.life - 0.85) * 3: 1;
+ctx.save();
+ctx.globalAlpha = Math.min(1, p.life * 3);
+ctx.translate(400, 290 - i * 52 - (1 - p.life) * 30);
+ctx.scale(pop, pop);
+ctx.textAlign = 'center';
+ctx.font = 'bold 38px "Microsoft JhengHei", sans-serif';
+ctx.lineWidth = 6; ctx.strokeStyle = 'rgba(20,12,50,0.85)';
+ctx.strokeText(p.text, 0, 0);
+ctx.shadowColor = p.color; ctx.shadowBlur = 20;
+ctx.fillStyle = p.color;
+ctx.fillText(p.text, 0, 0);
+ctx.restore();
+});
+}
+
+function drawToasts() {
+toasts.slice(0, 3).forEach((t, i) => {
+const a = Math.min(1, t.life * 4);
+const slide = Math.max(0, (t.life - 0.9) * 2000);
+const x = 784 + slide, y = 70 + i * 58;
+ctx.save();
+ctx.globalAlpha = a;
+ctx.fillStyle = 'rgba(20,12,50,0.85)';
+ctx.strokeStyle = '#ffd166'; ctx.lineWidth = 2;
+ctx.beginPath(); ctx.roundRect(x - 250, y - 22, 250, 50, 10); ctx.fill(); ctx.stroke();
+ctx.textAlign = 'right';
+ctx.fillStyle = '#ffd166'; ctx.font = 'bold 15px "Microsoft JhengHei", sans-serif';
+ctx.fillText(t.text, x - 12, y);
+ctx.fillStyle = '#e0fbfc'; ctx.font = '12px "Microsoft JhengHei", sans-serif';
+ctx.fillText(t.sub, x - 12, y + 18);
+ctx.restore();
+});
+}
+
+function achCount() { return Object.keys(ACHIEVEMENTS).filter(k => unlocked[k]).length;}
+function medalRow() {
+return Object.keys(ACHIEVEMENTS).map(k => unlocked[k]? ACHIEVEMENTS[k].icon: '·').join(' ');
+}
+
+function drawGrade(g, y) {
+// 三顆星評價，拿到的星星依序亮起
+const n = GRADE_STARS[g];
+ctx.save();
+for (let i = 0; i < 3; i++) {
+const x = 400 + (i - 1) * 80;
+const lit = i < n;
+const s = lit? 1 + Math.max(0, Math.sin(frame * 0.1 - i * 0.6)) * 0.1: 1;
+ctx.save();
+ctx.translate(x, y); ctx.scale(s, s);
+if (lit) {
+ctx.shadowColor = '#ffd166'; ctx.shadowBlur = 25;
+ctx.fillStyle = '#ffd166'; drawStar(0, 0, 32, true);
+} else {
+ctx.strokeStyle = 'rgba(255,255,255,0.4)'; ctx.lineWidth = 2; drawStar(0, 0, 32, false);
+}
+ctx.restore();
+}
+ctx.restore();
+}
+
+function drawOverlay(title, sub, color) {
+ctx.fillStyle = 'rgba(6,4,18,0.6)'; ctx.fillRect(0, 0, 800, 560);
+ctx.textAlign = 'center';
+ctx.save(); ctx.shadowColor = color; ctx.shadowBlur = 25;
+ctx.fillStyle = color; ctx.font = 'bold 52px "Microsoft JhengHei", sans-serif';
+ctx.fillText(title, 400, 230);
+ctx.restore();
+ctx.fillStyle = '#ffffff'; ctx.font = 'bold 20px "Microsoft JhengHei", sans-serif';
+sub.forEach((line, i) => ctx.fillText(line, 400, 285 + i * 32));
+}
+
+function draw() {
+const c = cfg();
+ctx.save();
+if (shake > 0) ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
+ctx.fillStyle = c.bg; ctx.fillRect(-20, -20, 840, 600);
+
+stars.forEach(s => { ctx.fillStyle = `rgba(255,255,255,${0.4 + s.size / 4})`; ctx.fillRect(s.x, s.y, s.size, s.size);});
+islands.forEach(i => {
+ctx.fillStyle = c.island;
+ctx.beginPath(); ctx.ellipse(i.x, i.y, i.w, i.w * 0.18, 0, 0, Math.PI * 2); ctx.fill();
+ctx.beginPath(); ctx.moveTo(i.x - i.w * 0.8, i.y); ctx.lineTo(i.x, i.y + i.w * 0.6); ctx.lineTo(i.x + i.w * 0.8, i.y); ctx.fill();
+});
+
+drawBoss();
+drawAllies();
+
+orbs.forEach(o => {
+if (o.type === 'star') {
+ctx.save(); ctx.shadowColor = '#fff3b0'; ctx.shadowBlur = 16;
+ctx.fillStyle = '#fff3b0';
+ctx.translate(o.x, o.y); ctx.rotate(frame * 0.05);
+drawStar(0, 0, 17, true);
+ctx.restore();
+} else if (o.type === 'heart') {
+drawHeart(o.x, o.y, 34 + Math.sin(frame * 0.2) * 4, true);
+} else {
+ctx.save(); ctx.shadowColor = '#ffd166'; ctx.shadowBlur = 20;
+ctx.fillStyle = '#ffd166'; ctx.beginPath(); ctx.arc(o.x, o.y, 14 + Math.sin(frame * 0.2) * 2, 0, Math.PI * 2); ctx.fill();
+ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2; ctx.stroke();
+ctx.restore();
+}
+});
+
+playerBullets.forEach(b => {
+ctx.save(); ctx.shadowColor = b.color; ctx.shadowBlur = 12; ctx.fillStyle = b.color;
+ctx.beginPath(); ctx.ellipse(b.x, b.y, 3, 8, Math.atan2(b.vy, b.vx) + Math.PI / 2, 0, Math.PI * 2); ctx.fill();
+ctx.restore();
+});
+bossBullets.forEach(b => {
+// 敵彈放大、加深色外框，在亮背景上也一眼看得到
+const r = b.r * 1.5;
+ctx.save(); ctx.shadowColor = c.bullet; ctx.shadowBlur = 12;
+ctx.fillStyle = c.bullet; ctx.beginPath(); ctx.arc(b.x, b.y, r, 0, Math.PI * 2); ctx.fill();
+ctx.shadowBlur = 0;
+ctx.strokeStyle = '#1a0033'; ctx.lineWidth = 2.5; ctx.stroke();
+ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(b.x, b.y, r * 0.45, 0, Math.PI * 2); ctx.fill();
+ctx.restore();
+});
+
+drawPlayer();
+
+particles.forEach(p => {
+ctx.globalAlpha = p.life; ctx.fillStyle = p.color;
+ctx.fillRect(p.x, p.y, p.size, p.size);
+});
+ctx.globalAlpha = 1;
+floatingTexts.forEach(t => {
+ctx.globalAlpha = Math.max(0, t.life); ctx.fillStyle = t.color;
+ctx.font = 'bold 16px "Microsoft JhengHei", sans-serif'; ctx.textAlign = 'center';
+ctx.fillText(t.text, t.x, t.y);
+});
+ctx.globalAlpha = 1;
+
+drawHUD();
+if (gameState === 'PLAY') drawPraises();
+ctx.restore();
+
+if (gameState === 'START') {
+const best = bestScores[difficulty];
+drawOverlay('光翼守護者', [
+'移動滑鼠（或手指）飛行，自動施法｜空白鍵 / 點擊放大招',
+'✨ 讓子彈「擦身而過」可得擦彈分＋神聖力，越冒險分數越高',
+'🔗 連續命中累積連擊，最高 3 倍分數；被打中就歸零',
+`目前 ${D().label}（${maxHp()} 顆❤，分數 x${D().mul}）${best? '｜最高紀錄 ' + best.toLocaleString(): ''}`,
+`成就 ${achCount()} / ${Object.keys(ACHIEVEMENTS).length}　${medalRow()}`,
+'點一下畫面，開始挑戰三大 Boss！'
+], '#00f5d4');
+} else if (gameState === 'STAGE_CLEAR') {
+const next = STAGES[stage + 1];
+drawOverlay(`✨ ${c.name} 擊破！`, [
+'',
+'',
+`${['', '過關了！', '很厲害！', '完美！'][GRADE_STARS[lastGrade]]}（被擊中 ${stageHits} 次）　獎勵 +${Math.round(GRADE_BONUS[lastGrade] * D().mul).toLocaleString()}`,
+`用時 ${Math.round(stageFrames / 60)} 秒｜⭐ 星星 ${starCount}｜最高連擊 ${bestCombo}`,
+`下一關：${next.title}　Boss：${next.name}（生命回復 2 顆）`,
+`🎖 目前等級：${rankName()}${expToNext()? `｜再 ${expToNext()} 經驗晉級`: '｜已是最高級！'}`,
+'點擊或按空白鍵前進'
+], '#ffd166');
+drawGrade(lastGrade, 290);
+} else if (gameState === 'GAMEOVER') {
+drawOverlay('差一點點！', [
+progressImproved? `🎉 比上次更接近了！這次打掉 Boss ${lastProgress}% 的血`: `這次打掉 Boss ${lastProgress}% 的血（最好紀錄 ${bestProgress[`${difficulty}_${stage}`] || 0}%）`,
+`👼 再試一次，守護天使會多送你 1 顆❤${retryBonus >= 3? '（已達上限）': ''}`,
+'點擊或按空白鍵，從本關重新挑戰',
+difficulty === 'EASY'? '小提示：看著角色中間的白點閃避，只有白點碰到才算中彈': '太難的話，按下方「難度」按鈕切換成簡單'
+], '#ff8fa3');
+// 進度條
+const bx = 250, by = 420, bw = 300;
+ctx.fillStyle = 'rgba(255,255,255,0.15)'; ctx.fillRect(bx, by, bw, 14);
+ctx.fillStyle = '#ffd166'; ctx.fillRect(bx, by, bw * lastProgress / 100, 14);
+ctx.strokeStyle = '#fff'; ctx.lineWidth = 1; ctx.strokeRect(bx, by, bw, 14);
+} else if (gameState === 'VICTORY') {
+const title = runHits === 0? '💎 神之領域': { EASY: '🌸 三界旅人', NORMAL: '🏅 深淵勇者', HARD: '👑 傳說守護星'}[difficulty];
+drawOverlay('🏆 三界制霸！', [
+'',
+'',
+`稱號：${title}`,
+`${newRecord? '🎉 新紀錄！': '最高紀錄 ' + (bestScores[difficulty] || 0).toLocaleString()}｜最高連擊 ${bestCombo}｜擦彈 ${grazeCount}｜總被擊中 ${runHits}`,
+`成就 ${achCount()} / ${Object.keys(ACHIEVEMENTS).length}　${medalRow()}`,
+difficulty === 'HARD'? '點擊或按空白鍵再戰，挑戰全程無傷！': '試試更高難度，分數倍率更高、稱號更強！'
+], '#ffd166');
+ctx.save();
+ctx.textAlign = 'center'; ctx.fillStyle = '#ffffff';
+ctx.shadowColor = '#ffd166'; ctx.shadowBlur = 20;
+ctx.font = 'bold 40px "Microsoft JhengHei", sans-serif';
+ctx.fillText(score.toLocaleString(), 400, 320);
+ctx.restore();
+}
+drawToasts();
+}
+
+function loop() {
+update();
+draw();
+requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
